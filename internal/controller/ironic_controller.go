@@ -235,9 +235,16 @@ func (r *IronicReconciler) handleIronic(cctx ironic.ControllerContext, ironicCon
 		return requeue, err
 	}
 
+	rpcSecret, err := ironic.EnsureRPCSecret(cctx, ironicConf, r.APIReader)
+	if err != nil {
+		// No user-facing errors here: the secret is always generated.
+		return requeue, err
+	}
+
 	resources := ironic.Resources{
 		Ironic:                  ironicConf,
 		APISecret:               apiSecret,
+		RPCSecret:               rpcSecret,
 		TLSSecret:               tlsSecret,
 		BMCCASecret:             bmcCASecret,
 		BMCCAConfigMap:          bmcCAConfigMap,
