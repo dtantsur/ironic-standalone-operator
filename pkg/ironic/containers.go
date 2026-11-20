@@ -45,6 +45,8 @@ const (
 	sharedVolumeName    = "ironic-shared"
 	trustedCAVolumeName = "trusted-ca"
 	bmcCAVolumeName     = "cert-bmc"
+
+	ironicRPCAuthVolumeName = "ironic-rpc-auth"
 )
 
 var (
@@ -347,9 +349,10 @@ func buildIronicEnvVars(cctx ControllerContext, resources Resources) []corev1.En
 		}
 	}
 
-	// When TLS is used, httpd is responsible for authentication.
-	// When JSON RPC is enabled, the password is required for it as well.
-	if resources.TLSSecret == nil || resources.Ironic.Spec.HighAvailability {
+	// When TLS is not used, the Ironic container serves the API itself and
+	// needs the API credentials for HTTP basic authentication. The JSON RPC
+	// authentication is handled separately through /auth/ironic-rpc.
+	if resources.TLSSecret == nil {
 		result = append(result,
 			corev1.EnvVar{
 				Name: "IRONIC_HTPASSWD",
@@ -549,11 +552,9 @@ func databaseClientMounts(db *metal3api.Database) (volumes []corev1.Volume, moun
 	return volumes, mounts
 }
 
-// isAuthVolumeRequired returns true when the ironic-rpc auth mount is needed.
-// HA requires it for inter-conductor RPC; networking service requires it for
-// authenticated JSON-RPC between Ironic and the networking service.
-func isAuthVolumeRequired(resources Resources) bool {
-	return resources.Ironic.Spec.HighAvailability || resources.Ironic.IsNetworkingServiceEnabled()
+// isRPCRequired returns true when the RPC is required.
+func isRPCRequired(ironic *metal3api.Ironic) bool {
+	return ironic.Spec.HighAvailability || ironic.IsNetworkingServiceEnabled()
 }
 
 func buildIronicVolumesAndMounts(resources Resources) (volumes []corev1.Volume, mounts []corev1.VolumeMount) {
@@ -564,20 +565,20 @@ func buildIronicVolumesAndMounts(resources Resources) (volumes []corev1.Volume, 
 				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 		},
-		{
-			Name: "ironic-auth",
+	}
+	mounts = []corev1.VolumeMount{sharedVolumeMount}
+	if isRPCRequired(resources.Ironic) {
+		volumes = append(volumes, corev1.Volume{
+			Name: ironicRPCAuthVolumeName,
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
-					SecretName:  resources.APISecret.Name,
+					SecretName:  resources.RPCSecret.Name,
 					DefaultMode: ptr.To(corev1.SecretVolumeSourceDefaultMode),
 				},
 			},
-		},
-	}
-	mounts = []corev1.VolumeMount{sharedVolumeMount}
-	if isAuthVolumeRequired(resources) {
+		})
 		mounts = append(mounts, corev1.VolumeMount{
-			Name:      "ironic-auth",
+			Name:      ironicRPCAuthVolumeName,
 			MountPath: authDir + "/ironic-rpc",
 		})
 	}
@@ -1186,6 +1187,9 @@ func newIronicPodTemplate(cctx ControllerContext, resources Resources) (corev1.P
 
 	// Make sure the pod is restarted when secrets change.
 	annotations := secretVersionAnnotations("api-secret", resources.APISecret)
+	if resources.RPCSecret != nil {
+		maps.Copy(annotations, secretVersionAnnotations("rpc-secret", resources.RPCSecret))
+	}
 	if resources.TLSSecret != nil {
 		maps.Copy(annotations, secretVersionAnnotations("tls-secret", resources.TLSSecret))
 	}
